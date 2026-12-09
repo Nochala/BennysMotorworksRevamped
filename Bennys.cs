@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using GTA;
 using GTA.Math;
 using GTA.Native;
@@ -439,13 +439,12 @@ namespace BennysMotorworksRevamped
             return true;
         }
 
-        private void MaintainBennysGarageDoorUnstreamedFallback()
+        private void MaintainBennysGarageDoorUnstreamedOpening()
         {
-            if (!_garageDoorUnstreamedClosedApplied)
-            {
-                SetBennysGarageDoorUnstreamedClosed();
-                _garageDoorUnstreamedClosedApplied = true;
-            }
+            SetBennysGarageDoorUnstreamedOpen();
+            _garageDoorUnstreamedClosedApplied = false;
+            Function.Call(Hash.REQUEST_COLLISION_AT_COORD,
+                BennysGarageDoorPosition.X, BennysGarageDoorPosition.Y, BennysGarageDoorPosition.Z);
         }
 
         private void ReleaseBennysGarageDoorRecovery()
@@ -516,7 +515,7 @@ namespace BennysMotorworksRevamped
             {
                 if (!TryFindBennysGarageDoor(out doorHash))
                 {
-                    MaintainBennysGarageDoorUnstreamedFallback();
+                    MaintainBennysGarageDoorUnstreamedOpening();
                     _garageDoorSystemHash = 0;
                     _garageDoorUnlocked = false;
                     _garageDoorHoldOpen = false;
@@ -539,7 +538,7 @@ namespace BennysMotorworksRevamped
                 _garageDoorSystemHash = 0;
                 _garageDoorUnlocked = false;
                 _garageDoorHoldOpen = false;
-                MaintainBennysGarageDoorUnstreamedFallback();
+                MaintainBennysGarageDoorUnstreamedOpening();
                 _garageDoorNextAttempt = now + BennysGarageDoorUnavailableRetryMs;
                 return;
             }
@@ -560,6 +559,8 @@ namespace BennysMotorworksRevamped
 
             if (!_garageDoorUnlocked)
             {
+                float openRatio = Function.Call<float>((Hash)DoorSystemGetOpenRatioNative, doorHash);
+                _garageDoorOpeningRatio = Math.Max(0.0f, Math.Min(1.0f, openRatio));
                 SetBennysGarageDoorHoldOpen(doorHash, false);
                 SetBennysGarageDoorState(doorHash, 0);
                 _garageDoorUnlocked = true;
@@ -767,10 +768,11 @@ namespace BennysMotorworksRevamped
                 <= (BennysGarageDoorRetryDistance
                     * BennysGarageDoorRetryDistance);
 
+            float outsideAssistDistance = Helper.LoadBennys
+                ? BennysGarageDoorOpeningDistance
+                : BennysGarageDoorRetryDistance;
             bool withinOutsideAssistDistance =
-                distanceSquared
-                <= (BennysGarageDoorOpeningDistance
-                    * BennysGarageDoorOpeningDistance);
+                distanceSquared <= outsideAssistDistance * outsideAssistDistance;
 
             bool withinInsideExitAssistDistance =
                 distanceSquared

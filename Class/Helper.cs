@@ -1200,7 +1200,7 @@ namespace BennysMotorworksRevamped
 
                 bennyIntID = externalInteriorId;
 
-                if (!_bennysDlcInteriorLogged && (!IsEnhancedGameBuild() || !LoadBennys))
+                if (!_bennysDlcInteriorLogged && !LoadBennys)
                 {
                     _bennysDlcInteriorLogged = true;
                     Logger.Log("Benny's workshop interior detected. interiorId=" + externalInteriorId);
