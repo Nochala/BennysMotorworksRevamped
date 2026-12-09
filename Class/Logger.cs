@@ -6,7 +6,7 @@ namespace BennysMotorworksRevamped
     public static class Logger
     {
         private static readonly object SyncRoot = new object();
-        private static bool _sessionPrepared;
+        private static string _sessionLogPath;
 
         public static bool Enabled => Helper.optLogging;
         public static bool DebugEnabled => Helper.optDebugLogging;
@@ -55,9 +55,16 @@ namespace BennysMotorworksRevamped
                 lock (SyncRoot)
                 {
                     PrepareSessionFile();
-                    File.AppendAllText(
-                        LogFilePath,
-                        $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}: {message}{Environment.NewLine}");
+                    string entry = $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}: {message}";
+                    try
+                    {
+                        WriteLine(_sessionLogPath, entry);
+                    }
+                    catch (IOException) when (_sessionLogPath == LogFilePath)
+                    {
+                        UseAlternateSessionLog();
+                        WriteLine(_sessionLogPath, entry);
+                    }
                 }
             }
             catch
@@ -67,15 +74,44 @@ namespace BennysMotorworksRevamped
 
         private static void PrepareSessionFile()
         {
-            if (_sessionPrepared || (!Enabled && !DebugEnabled))
+            if (_sessionLogPath != null || (!Enabled && !DebugEnabled))
             {
                 return;
             }
 
             Directory.CreateDirectory(LogDirectory);
 
-            File.WriteAllText(LogFilePath, string.Empty);
-            _sessionPrepared = true;
+            try
+            {
+                using (OpenLog(LogFilePath, FileMode.Create))
+                {
+                    _sessionLogPath = LogFilePath;
+                }
+            }
+            catch (IOException)
+            {
+                UseAlternateSessionLog();
+            }
+        }
+
+        private static void UseAlternateSessionLog()
+        {
+            string path = Path.Combine(LogDirectory, $"BennysMotorworksRevamped.{DateTime.Now:yyyyMMdd-HHmmss-fffffff}.log");
+            WriteLine(path, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}: The main log file is unavailable. This log contains current session entries.");
+            _sessionLogPath = path;
+        }
+
+        private static void WriteLine(string path, string entry)
+        {
+            using (var writer = new StreamWriter(OpenLog(path, FileMode.Append)))
+            {
+                writer.WriteLine(entry);
+            }
+        }
+
+        private static FileStream OpenLog(string path, FileMode mode)
+        {
+            return new FileStream(path, mode, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
         }
     }
 

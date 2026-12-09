@@ -1,4 +1,4 @@
-﻿using GTA;
+using GTA;
 using GTA.Math;
 using GTA.Native;
 using GTA.UI;
@@ -40,7 +40,7 @@ namespace BennysMotorworksRevamped
         }
     }
 
-    public static class Helper
+    public static partial class Helper
     {
         public static string nitroMod = "inm_nitro_active";
 
@@ -135,13 +135,12 @@ namespace BennysMotorworksRevamped
         public static bool optLogging = true;
         public static bool optDebugLogging = true;
         public static bool optEnableMouse = false;
+        internal static bool LoadBennys { get; } = ScriptSettings.Load(@"scripts\BennysMotorworksRevamped.ini")
+            .GetValue("SETTINGS", "LoadBennys", true);
         private const int BennysInteriorProbeDelayMs = 1000;
-        private const int BennysInteriorFailureLogDelayMs = 5000;
         private const ulong SetVehicleInCarModShopHash = 0x9D44FCCE98450843UL;
         private static int _nextBennysInteriorProbeTime = 0;
-        private static int _bennysInteriorMissingSince = 0;
         private static bool _bennysDlcInteriorLogged = false;
-        private static bool _bennysInteriorMissingLogged = false;
         private const int ShopInitRetryDelayMs = 125;
         private const int ShopInitTimeoutMs = 4000;
         private static bool _pendingShopInit = false;
@@ -575,7 +574,6 @@ namespace BennysMotorworksRevamped
         }
 
 
-        private static readonly string[] FamilyOriginalPlates = { "P3RSEUS", "KRYST4L" };
         private static readonly int[] FamilyModelHashes = { new Model("issi2").Hash, new Model("sentinel2").Hash };
         private const int StoryFamilyRecordOffset = 1211;
         private static int _familyWorkshopHandle;
@@ -593,7 +591,15 @@ namespace BennysMotorworksRevamped
             return enhanced;
         }
 
-        private static string NormalizeFamilyPlate(string plate)
+        private static bool IsSupportedStoryVehicleBuild(bool enhanced)
+        {
+            Version version = Game.FileVersion;
+            return version != null && (enhanced
+                ? version.Build == 1158 && version.Revision == 16
+                : version.Build == 3889 && version.Revision == 0);
+        }
+
+        private static string NormalizeStoryPlate(string plate)
         {
             return (plate ?? string.Empty).Trim().ToUpperInvariant();
         }
@@ -605,28 +611,26 @@ namespace BennysMotorworksRevamped
                 || target.Model.Hash != FamilyModelHashes[kind]
                 || Function.Call<bool>(Hash.NETWORK_IS_GAME_IN_PROGRESS)) return false;
 
-            int storedRecords = IsEnhancedStoryRecordLayout() ? 120306 : 120279;
+            bool enhanced = IsEnhancedStoryRecordLayout();
+            if (!IsSupportedStoryVehicleBuild(enhanced)) return false;
+
+            int storedRecords = enhanced ? 120306 : 120279;
             int familyRecords = storedRecords + StoryFamilyRecordOffset;
             int familyIndex = kind == 0 ? 1 : 0;
-            int candidate = familyRecords + 1 + familyIndex * StoryVehicleRecordSize;
-            if (!HasStoryGlobal(familyRecords) || !HasStoryGlobal(candidate + 97)) return false;
-            int slotCount = ReadStoryGlobal(familyRecords);
-            if (slotCount < 1 || slotCount > 4) return false;
-
-            int model = ReadStoryGlobal(candidate);
-            if (model != 0 && model != target.Model.Hash) return false;
-            int extrasCount = ReadStoryGlobal(candidate + 11);
-            int modsCount = ReadStoryGlobal(candidate + 31);
-            int variationsCount = ReadStoryGlobal(candidate + 81);
-            if ((extrasCount != 0 && extrasCount != 12)
-                || (modsCount != 0 && modsCount != 49)
-                || (variationsCount != 0 && variationsCount != 2)) return false;
+            int candidate = familyRecords + 2 + familyIndex * StoryVehicleRecordSize;
+            if (!HasStoryGlobal(familyRecords) || !HasStoryGlobal(candidate + StoryVehicleRecordSize - 1)
+                || ReadStoryGlobal(familyRecords) != 1
+                || ReadStoryGlobal(familyRecords + 1) != FamilyModelHashes.Length
+                || !MatchesStoryVehicleRecord(candidate, target.Model.Hash))
+            {
+                return false;
+            }
 
             record = candidate;
             return true;
         }
 
-        private static string ReadStoryFamilyRecordPlate(int record)
+        private static string ReadStoryRecordPlate(int record)
         {
             if (!HasStoryGlobal(record + 28)) return string.Empty;
             byte[] bytes = new byte[16];
@@ -634,20 +638,20 @@ namespace BennysMotorworksRevamped
                 bytes, 0, bytes.Length);
             int length = Array.IndexOf(bytes, (byte)0);
             if (length < 0) length = bytes.Length;
-            return NormalizeFamilyPlate(System.Text.Encoding.ASCII.GetString(bytes, 0, length));
+            return NormalizeStoryPlate(System.Text.Encoding.ASCII.GetString(bytes, 0, length));
         }
 
         private static int GetStoryFamilyVehicleKind(Vehicle target)
         {
             if (target == null || !target.Exists()) return -1;
-            string plate = NormalizeFamilyPlate(target.Mods.LicensePlate);
+            string plate = NormalizeStoryPlate(target.Mods.LicensePlate);
+            if (string.IsNullOrEmpty(plate)) return -1;
             for (int kind = 0; kind < FamilyModelHashes.Length; kind++)
             {
                 if (target.Model.Hash != FamilyModelHashes[kind]) continue;
-                if (plate == FamilyOriginalPlates[kind]) return kind;
                 int record;
                 if (TryFindStoryFamilyVehicleSaveRecord(target, kind, out record)
-                    && plate == ReadStoryFamilyRecordPlate(record)) return kind;
+                    && plate == ReadStoryRecordPlate(record)) return kind;
             }
             return -1;
         }
@@ -663,7 +667,7 @@ namespace BennysMotorworksRevamped
             _familyWorkshopKind = kind;
         }
 
-        private static bool TryCommitStoryFamilyVehicle(Vehicle target)
+        private static bool TryCommitStoryFamilyVehicle(Vehicle target, StoryVehicleChanges changes)
         {
             int kind = target != null && target.Exists() && target.Handle == _familyWorkshopHandle
                 ? _familyWorkshopKind : -1;
@@ -678,11 +682,17 @@ namespace BennysMotorworksRevamped
                 return true;
             }
 
-            WriteStoryField(record, 0, target.Model.Hash);
-            WriteStoryField(record, 11, 12);
-            WriteStoryField(record, 31, 49);
-            WriteStoryField(record, 81, 2);
-            CaptureNativeStoryVehicleRecord(target, record);
+            if (target.Handle != _storyWorkshopVehicleHandle || target.Model.Hash != _storyWorkshopVehicleModel
+                || Game.Player.Character.CurrentVehicle?.Handle != target.Handle
+                || string.IsNullOrEmpty(_storyWorkshopEntryPlate)
+                || ReadStoryRecordPlate(record) != _storyWorkshopEntryPlate)
+            {
+                Logger.Debug("Family-vehicle save skipped: the workshop car no longer matches its Story Mode record.");
+                return true;
+            }
+
+            if (!SaveStoryVehicleChanges(target, changes, record, -1)) return true;
+
             Logger.Debug("Committed family-vehicle upgrades to Rockstar Story Mode record: "
                 + (kind == 0 ? "Tracey's Issi" : "Amanda's Sentinel") + ".");
             return true;
@@ -690,20 +700,51 @@ namespace BennysMotorworksRevamped
 
         private const int StoryVehicleRecordSize = 98;
         private const int StoryVehicleSlotSize = 295;
+        private const int StoryVehicleOwnerCount = 3;
+        private const int StoryTrackedVehicleCount = 9;
+        private static readonly int[] StoryPlayerModels =
+        {
+            new Model("player_zero").Hash,
+            new Model("player_one").Hash,
+            new Model("player_two").Hash
+        };
+        private static int _storyWorkshopVehicleHandle;
+        private static int _storyWorkshopVehicleModel;
+        private static string _storyWorkshopEntryPlate;
+
+        private static void RememberStoryVehicleOnWorkshopEntry(Vehicle target)
+        {
+            _storyWorkshopBaseline = null;
+            _storyWorkshopVehicleHandle = 0;
+            _storyWorkshopVehicleModel = 0;
+            _storyWorkshopEntryPlate = null;
+            if (Function.Call<bool>(Hash.NETWORK_IS_GAME_IN_PROGRESS)
+                || !IsSupportedStoryVehicleBuild(IsEnhancedStoryRecordLayout()))
+            {
+                return;
+            }
+
+            _storyWorkshopVehicleHandle = target.Handle;
+            _storyWorkshopVehicleModel = target.Model.Hash;
+            _storyWorkshopEntryPlate = NormalizeStoryPlate(target.Mods.LicensePlate);
+        }
 
         private static int ReadStoryGlobal(int index)
         {
             return GlobalVariable.Get(index).Read<int>();
         }
 
-        private static void WriteStoryField(int recordIndex, int field, int value)
-        {
-            GlobalVariable.Get(recordIndex + field).Write(value);
-        }
-
         private static bool HasStoryGlobal(int index)
         {
             return GlobalVariable.Get(index).MemoryAddress != IntPtr.Zero;
+        }
+
+        private static bool MatchesStoryVehicleRecord(int record, int model)
+        {
+            return ReadStoryGlobal(record) == model
+                && ReadStoryGlobal(record + 11) == 12
+                && ReadStoryGlobal(record + 31) == 49
+                && ReadStoryGlobal(record + 81) == 2;
         }
 
         private static bool TryFindPersonalVehicleSaveRecords(Vehicle target, out int storedRecord, out int activeRecord)
@@ -718,6 +759,18 @@ namespace BennysMotorworksRevamped
             }
 
             bool enhanced = IsEnhancedStoryRecordLayout();
+            if (!IsSupportedStoryVehicleBuild(enhanced))
+            {
+                Logger.Debug("Personal-vehicle save skipped: unsupported game build.");
+                return false;
+            }
+
+            if (target.Handle != _storyWorkshopVehicleHandle || target.Model.Hash != _storyWorkshopVehicleModel
+                || string.IsNullOrEmpty(_storyWorkshopEntryPlate))
+            {
+                Logger.Debug("Personal-vehicle save skipped: workshop vehicle identity changed.");
+                return false;
+            }
 
             int trackedHandles = enhanced ? 99817 : 99792;
             int trackedOwners = enhanced ? 99827 : 99802;
@@ -725,9 +778,10 @@ namespace BennysMotorworksRevamped
             int currentHandles = enhanced ? 102214 : 102189;
             int storedRecords = enhanced ? 120306 : 120279;
 
-            if (!HasStoryGlobal(trackedHandles + 8) || !HasStoryGlobal(trackedOwners + 8)
-                || !HasStoryGlobal(currentRecords + 2 * StoryVehicleRecordSize + 97)
-                || !HasStoryGlobal(currentHandles + 2)
+            if (!HasStoryGlobal(trackedHandles + StoryTrackedVehicleCount)
+                || !HasStoryGlobal(trackedOwners + StoryTrackedVehicleCount)
+                || !HasStoryGlobal(currentRecords + StoryVehicleOwnerCount * StoryVehicleRecordSize)
+                || !HasStoryGlobal(currentHandles + StoryVehicleOwnerCount)
                 || !HasStoryGlobal(storedRecords))
             {
                 Logger.Debug("Personal-vehicle save skipped: native "
@@ -742,17 +796,37 @@ namespace BennysMotorworksRevamped
                 return false;
             }
 
-            int owner = -1;
-            for (int i = 0; i < 9; i++)
+            if (ReadStoryGlobal(trackedHandles) != StoryTrackedVehicleCount
+                || ReadStoryGlobal(trackedOwners) != StoryTrackedVehicleCount
+                || ReadStoryGlobal(currentRecords) != StoryVehicleOwnerCount
+                || ReadStoryGlobal(currentHandles) != StoryVehicleOwnerCount)
             {
-                if (ReadStoryGlobal(trackedHandles + i) == target.Handle)
+                Logger.Debug("Personal-vehicle save skipped: vehicle arrays did not match the expected layout.");
+                return false;
+            }
+
+            int owner = -1;
+            for (int i = 0; i < StoryTrackedVehicleCount; i++)
+            {
+                if (ReadStoryGlobal(trackedHandles + 1 + i) == target.Handle)
                 {
-                    int trackedOwner = ReadStoryGlobal(trackedOwners + i);
-                    if (trackedOwner >= 0 && trackedOwner <= 2)
+                    int trackedOwner = ReadStoryGlobal(trackedOwners + 1 + i);
+                    if (trackedOwner >= 0 && trackedOwner < StoryVehicleOwnerCount)
                     {
                         owner = trackedOwner;
                         break;
                     }
+                }
+            }
+
+            bool matchedCurrentVehicle = false;
+            if (owner < 0)
+            {
+                int player = Array.IndexOf(StoryPlayerModels, Game.Player.Character.Model.Hash);
+                if (player >= 0 && ReadStoryGlobal(currentHandles + 1 + player) == target.Handle)
+                {
+                    owner = player;
+                    matchedCurrentVehicle = true;
                 }
             }
 
@@ -766,13 +840,12 @@ namespace BennysMotorworksRevamped
             int matchedSlot = -1;
             for (int slot = 0; slot < recordCount; slot++)
             {
-                int candidate = storedRecords + 1 + slot * StoryVehicleSlotSize
-                                + 1 + owner * StoryVehicleRecordSize;
+                int slotBase = storedRecords + 1 + slot * StoryVehicleSlotSize;
+                int candidate = slotBase + 1 + owner * StoryVehicleRecordSize;
                 if (!HasStoryGlobal(candidate + 97)
-                    || ReadStoryGlobal(candidate) != target.Model.Hash
-                    || ReadStoryGlobal(candidate + 11) != 12
-                    || ReadStoryGlobal(candidate + 31) != 49
-                    || ReadStoryGlobal(candidate + 81) != 2)
+                    || ReadStoryGlobal(slotBase) != StoryVehicleOwnerCount
+                    || !MatchesStoryVehicleRecord(candidate, target.Model.Hash)
+                    || ReadStoryRecordPlate(candidate) != _storyWorkshopEntryPlate)
                 {
                     continue;
                 }
@@ -802,47 +875,42 @@ namespace BennysMotorworksRevamped
                 return false;
             }
 
-            int candidateActive = currentRecords + owner * StoryVehicleRecordSize;
-            if (ReadStoryGlobal(currentHandles + owner) == target.Handle
-                && ReadStoryGlobal(candidateActive) == target.Model.Hash
-                && ReadStoryGlobal(candidateActive + 11) == 12
-                && ReadStoryGlobal(candidateActive + 31) == 49
-                && ReadStoryGlobal(candidateActive + 81) == 2)
+            int candidateActive = currentRecords + 1 + owner * StoryVehicleRecordSize;
+            if (ReadStoryGlobal(currentHandles + 1 + owner) == target.Handle
+                && MatchesStoryVehicleRecord(candidateActive, target.Model.Hash)
+                && ReadStoryRecordPlate(candidateActive) == _storyWorkshopEntryPlate)
             {
                 activeRecord = candidateActive;
             }
 
             Logger.Debug("Personal-vehicle Rockstar record matched: owner=" + owner
-                + " slot=" + matchedSlot + ".");
+                + " slot=" + matchedSlot + (matchedCurrentVehicle ? " (current Story Mode vehicle)." : "."));
             return true;
         }
 
-        private static void CaptureNativeStoryVehicleRecord(Vehicle target, int record)
+        private static StoryVehicleState ReadStoryVehicleState(Vehicle target)
         {
             int handle = target.Handle;
-            target.InstallModKit();
+            var fields = new Dictionary<int, int>();
             OutputArgument primary = new OutputArgument();
             OutputArgument secondary = new OutputArgument();
             OutputArgument pearl = new OutputArgument();
             OutputArgument rim = new OutputArgument();
             Function.Call(Hash.GET_VEHICLE_COLOURS, handle, primary, secondary);
             Function.Call(Hash.GET_VEHICLE_EXTRA_COLOURS, handle, pearl, rim);
-            WriteStoryField(record, 5, primary.GetResult<int>());
-            WriteStoryField(record, 6, secondary.GetResult<int>());
-            WriteStoryField(record, 7, pearl.GetResult<int>());
-            WriteStoryField(record, 8, rim.GetResult<int>());
-            WriteStoryField(record, 4, -1);
-            WriteStoryField(record, 9, 0);
-            WriteStoryField(record, 10, 1);
+            fields.Add(5, primary.GetResult<int>());
+            fields.Add(6, secondary.GetResult<int>());
+            fields.Add(7, pearl.GetResult<int>());
+            fields.Add(8, rim.GetResult<int>());
 
             for (int extra = 1; extra <= 12; extra++)
             {
-                WriteStoryField(record, 11 + extra,
+                fields.Add(11 + extra,
                     Function.Call<bool>(Hash.IS_VEHICLE_EXTRA_TURNED_ON, handle, extra) ? 1 : 0);
             }
 
-            WriteStoryField(record, 26, Function.Call<int>(Hash.GET_VEHICLE_NUMBER_PLATE_TEXT_INDEX, handle));
-            GlobalVariable.Get(record + 27).WriteString(target.Mods.LicensePlate ?? string.Empty, 16);
+            fields.Add(26, Function.Call<int>(Hash.GET_VEHICLE_NUMBER_PLATE_TEXT_INDEX, handle));
+            string plate = target.Mods.LicensePlate ?? string.Empty;
 
             for (int mod = 0; mod < 49; mod++)
             {
@@ -861,37 +929,38 @@ namespace BennysMotorworksRevamped
                     }
                 }
                 else stored = Function.Call<int>(Hash.GET_VEHICLE_MOD, handle, mod) + 1;
-                WriteStoryField(record, 32 + mod, stored);
+                fields.Add(32 + mod, stored);
             }
-            WriteStoryField(record, 82, Function.Call<bool>(Hash.GET_VEHICLE_MOD_VARIATION, handle, 23) ? 1 : 0);
-            WriteStoryField(record, 83, Function.Call<bool>(Hash.GET_VEHICLE_MOD_VARIATION, handle, 24) ? 1 : 0);
+            fields.Add(82, Function.Call<bool>(Hash.GET_VEHICLE_MOD_VARIATION, handle, 23) ? 1 : 0);
+            fields.Add(83, Function.Call<bool>(Hash.GET_VEHICLE_MOD_VARIATION, handle, 24) ? 1 : 0);
 
             OutputArgument smokeR = new OutputArgument();
             OutputArgument smokeG = new OutputArgument();
             OutputArgument smokeB = new OutputArgument();
             Function.Call(Hash.GET_VEHICLE_TYRE_SMOKE_COLOR, handle, smokeR, smokeG, smokeB);
-            WriteStoryField(record, 84, smokeR.GetResult<int>());
-            WriteStoryField(record, 85, smokeG.GetResult<int>());
-            WriteStoryField(record, 86, smokeB.GetResult<int>());
-            WriteStoryField(record, 87, Function.Call<int>(Hash.GET_VEHICLE_WINDOW_TINT, handle));
-            WriteStoryField(record, 88, Function.Call<bool>(Hash.GET_VEHICLE_TYRES_CAN_BURST, handle) ? 1 : 0);
-            WriteStoryField(record, 89, Function.Call<int>(Hash.GET_VEHICLE_LIVERY, handle));
-            WriteStoryField(record, 90, Function.Call<int>(Hash.GET_VEHICLE_WHEEL_TYPE, handle));
+            fields.Add(84, smokeR.GetResult<int>());
+            fields.Add(85, smokeG.GetResult<int>());
+            fields.Add(86, smokeB.GetResult<int>());
+            fields.Add(87, Function.Call<int>(Hash.GET_VEHICLE_WINDOW_TINT, handle));
+            fields.Add(88, Function.Call<bool>(Hash.GET_VEHICLE_TYRES_CAN_BURST, handle) ? 1 : 0);
+            fields.Add(89, Function.Call<int>(Hash.GET_VEHICLE_LIVERY, handle));
+            fields.Add(90, Function.Call<int>(Hash.GET_VEHICLE_WHEEL_TYPE, handle));
 
-            var neonFlags = GlobalVariable.Get(record + 92);
+            int neonFlags = 0;
             for (int side = 0; side < 4; side++)
             {
                 int bit = side == 0 ? 30 : side == 1 ? 31 : side == 2 ? 28 : 29;
-                if (Function.Call<bool>(Hash.GET_VEHICLE_NEON_ENABLED, handle, side)) neonFlags.SetBit(bit);
-                else neonFlags.ClearBit(bit);
+                if (Function.Call<bool>(Hash.GET_VEHICLE_NEON_ENABLED, handle, side)) neonFlags |= 1 << bit;
             }
+            fields.Add(StoryNeonField, neonFlags);
             OutputArgument neonR = new OutputArgument();
             OutputArgument neonG = new OutputArgument();
             OutputArgument neonB = new OutputArgument();
             Function.Call(Hash.GET_VEHICLE_NEON_COLOUR, handle, neonR, neonG, neonB);
-            WriteStoryField(record, 93, neonR.GetResult<int>());
-            WriteStoryField(record, 94, neonG.GetResult<int>());
-            WriteStoryField(record, 95, neonB.GetResult<int>());
+            fields.Add(93, neonR.GetResult<int>());
+            fields.Add(94, neonG.GetResult<int>());
+            fields.Add(95, neonB.GetResult<int>());
+            return new StoryVehicleState(fields, plate);
         }
 
         public static void CommitStoryPersonalVehicleOnWorkshopExit()
@@ -900,19 +969,39 @@ namespace BennysMotorworksRevamped
             {
                 int stored, active;
                 if (veh == null || !veh.Exists()) return;
-                if (!Function.Call<bool>(Hash.NETWORK_IS_GAME_IN_PROGRESS) && TryCommitStoryFamilyVehicle(veh)) return;
-                if (!TryFindPersonalVehicleSaveRecords(veh, out stored, out active)) return;
-                CaptureNativeStoryVehicleRecord(veh, stored);
-                if (active >= 0)
+                if (Function.Call<bool>(Hash.NETWORK_IS_GAME_IN_PROGRESS)) return;
+
+                if (_storyWorkshopBaseline == null || veh.Handle != _storyWorkshopVehicleHandle
+                    || veh.Model.Hash != _storyWorkshopVehicleModel)
                 {
-                    CaptureNativeStoryVehicleRecord(veh, active);
+                    return;
                 }
+
+                StoryVehicleChanges changes = _storyWorkshopBaseline.ChangesTo(ReadStoryVehicleState(veh));
+                if (changes.IsEmpty)
+                {
+                    Logger.Debug("No changes to save for the Story Mode vehicle.");
+                    return;
+                }
+
+                if (TryCommitStoryFamilyVehicle(veh, changes)) return;
+                if (!TryFindPersonalVehicleSaveRecords(veh, out stored, out active)) return;
+                if (!SaveStoryVehicleChanges(veh, changes, stored, active)) return;
                 Logger.Debug("Committed personal-vehicle upgrades to Rockstar Story Mode records: "
                     + "stored=" + stored + ", active=" + (active >= 0 ? active.ToString() : "not tracked") + ".");
             }
             catch (Exception ex)
             {
                 Logger.Debug("Personal-vehicle native save skipped: " + ex.Message);
+            }
+            finally
+            {
+                _storyWorkshopVehicleHandle = 0;
+                _storyWorkshopVehicleModel = 0;
+                _storyWorkshopEntryPlate = null;
+                _storyWorkshopBaseline = null;
+                _familyWorkshopHandle = 0;
+                _familyWorkshopKind = -1;
             }
         }
 
@@ -1062,7 +1151,7 @@ namespace BennysMotorworksRevamped
 
         private static bool? _isEnhancedGameBuild;
 
-        private static bool IsEnhancedGameBuild()
+        internal static bool IsEnhancedGameBuild()
         {
             if (_isEnhancedGameBuild.HasValue)
             {
@@ -1081,22 +1170,11 @@ namespace BennysMotorworksRevamped
             }
         }
 
-        private static int GetBennysInteriorId(out int referenceProbeInteriorId, out int workshopInteriorId)
+        internal static int GetBennysInteriorId(out int referenceProbeInteriorId, out int workshopInteriorId)
         {
             referenceProbeInteriorId = GetInteriorID(new Vector3(-205.8687f, -1314.41f, 30.47519f));
             workshopInteriorId = GetInteriorID(new Vector3(-211.798f, -1324.292f, 30.37535f));
             return referenceProbeInteriorId != 0 ? referenceProbeInteriorId : workshopInteriorId;
-        }
-
-        internal static void LogMissingBennysInteriorOnce()
-        {
-            if (_bennysInteriorMissingLogged)
-            {
-                return;
-            }
-
-            _bennysInteriorMissingLogged = true;
-            Logger.Log("Benny's DLC interior not detected. Check that the DLC is installed and registered for Story Mode.");
         }
 
         private static void ProbeBennysDlcInterior()
@@ -1117,36 +1195,20 @@ namespace BennysMotorworksRevamped
                 if (externalInteriorId == 0
                     || !Function.Call<bool>(Hash.IS_VALID_INTERIOR, externalInteriorId))
                 {
-                    if (_bennysInteriorMissingSince == 0)
-                    {
-                        _bennysInteriorMissingSince = Game.GameTime;
-                        Logger.Debug("Benny's DLC interior not detected yet; awaiting registration.");
-                    }
-                    else if (!_bennysInteriorMissingLogged
-                        && Game.GameTime - _bennysInteriorMissingSince >= BennysInteriorFailureLogDelayMs)
-                    {
-                        LogMissingBennysInteriorOnce();
-                    }
-
                     return;
                 }
 
-                _bennysInteriorMissingSince = 0;
-                bool interiorReady = Function.Call<bool>(Hash.IS_INTERIOR_READY, externalInteriorId);
                 bennyIntID = externalInteriorId;
 
-                if (!_bennysDlcInteriorLogged)
+                if (!_bennysDlcInteriorLogged && (!IsEnhancedGameBuild() || !LoadBennys))
                 {
                     _bennysDlcInteriorLogged = true;
-                    Logger.Log("Benny's DLC interior detected in Story Mode. interiorId="
-                        + externalInteriorId + " ready=" + interiorReady
-                        + " referenceInteriorId=" + referenceInteriorId
-                        + " workshopInteriorId=" + workshopInteriorId);
+                    Logger.Log("Benny's workshop interior detected. interiorId=" + externalInteriorId);
                 }
             }
             catch (Exception ex)
             {
-                Logger.Debug("Benny's DLC interior probe failed. " + ex.Message);
+                Logger.Debug("Benny's workshop interior probe failed. " + ex.Message);
             }
         }
 
@@ -2282,7 +2344,7 @@ namespace BennysMotorworksRevamped
                 return chameleonName;
             }
 
-            return "Color " + ((int)vehColor).ToString();
+            return GetSpChameleonColorName(vehColor) ?? ("Color " + ((int)vehColor).ToString());
         }
 
         internal static string GetColorSortName(VehicleColor vehColor)
@@ -2297,7 +2359,7 @@ namespace BennysMotorworksRevamped
                 return chameleonName ?? string.Empty;
             }
 
-            return vehColor.ToString();
+            return GetSpChameleonColorName(vehColor) ?? vehColor.ToString();
         }
 
         public static readonly List<VehicleColor> ClassicColor = CreateClassicColors();
@@ -2317,11 +2379,6 @@ namespace BennysMotorworksRevamped
 
         public static readonly List<VehicleColor> ChameleonColor = CreateVehicleColorRange(161, 222);
         public static readonly List<VehicleColor> AllVehicleColors = CreateAllVehicleColors();
-
-        internal static bool AreChameleonColorsAvailable()
-        {
-            return IsEnhancedGameBuild();
-        }
 
         private static bool IsMetallicColorName(string name)
         {
@@ -3790,9 +3847,7 @@ namespace BennysMotorworksRevamped
             doorKey = config.GetValue<GTA.Control>("CONTROLS", "Door", GTA.Control.ParachuteBrakeLeft);
             roofKey = config.GetValue<GTA.Control>("CONTROLS", "Roof", GTA.Control.ParachuteBrakeRight);
             _nextBennysInteriorProbeTime = 0;
-            _bennysInteriorMissingSince = 0;
             _bennysDlcInteriorLogged = false;
-            _bennysInteriorMissingLogged = false;
         }
 
         public static void CreateBlip()
@@ -4787,6 +4842,7 @@ namespace BennysMotorworksRevamped
                 }
 
                 RememberStoryFamilyVehicleOnWorkshopEntry(veh);
+                RememberStoryVehicleOnWorkshopEntry(veh);
                 SetEnterCutsceneCooldown(9000);
                 isExiting = true;
                 isCutscene = true;
@@ -4873,7 +4929,7 @@ namespace BennysMotorworksRevamped
         internal static VehicleColor GetCapturedVehiclePaintColor(Vehicle target, bool primary)
         {
             VehicleColor standardColor = primary ? target.Mods.PrimaryColor : target.Mods.SecondaryColor;
-            if (!AreChameleonColorsAvailable())
+            if (!IsEnhancedGameBuild())
             {
                 return standardColor;
             }
@@ -5021,6 +5077,7 @@ namespace BennysMotorworksRevamped
 
                 initStage = "capture vehicle state";
                 lastVehMemory = CaptureWorkshopVehicleMemory();
+                CaptureStoryVehicleBaseline(veh);
 
                 initStage = "show MainMenu";
                 if (MenuHelper.MainMenu == null)

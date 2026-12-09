@@ -96,7 +96,7 @@ namespace BennysMotorworksRevamped
 
             LoadSettings();
             Logger.Initialize();
-            Logger.Debug("Debug logging active. Writing to BennysMotorworksRevamped.log.");
+            Logger.Debug("Debug logging active.");
             LogCompatibilityProfile();
             Logger.Log("Bennys startup queued.");
         }
@@ -141,7 +141,7 @@ namespace BennysMotorworksRevamped
                 }
 
                 _startupNativeInitialized = true;
-                Logger.Log("Bennys initialized. Game-native startup completed. interiorId=" + bennyIntID);
+                Logger.Debug("Benny's workshop script initialized.");
                 return true;
             }
             catch (Exception ex)

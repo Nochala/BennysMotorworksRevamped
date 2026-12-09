@@ -83,17 +83,17 @@ namespace BennysMotorworksRevamped
         public static bool PerformanceStatsPreviewActive { get; private set; }
         public static VehicleStats PerformanceStatsBaseline { get; private set; }
 
-        private static bool IsSupportedChameleonPaint(VehicleColor color)
+        private static bool UsesEnhancedChameleonPaint(VehicleColor color)
         {
             int index = (int)color;
-            return index >= 161 && index <= 222 && AreChameleonColorsAvailable();
+            return index >= 161 && index <= 222 && IsEnhancedGameBuild();
         }
 
         private static void ApplyPrimaryPaint(Vehicle target, VehicleColor color, VehicleColor pearl)
         {
             if (target == null || !target.Exists()) return;
             target.Mods.ClearCustomPrimaryColor();
-            if (IsSupportedChameleonPaint(color))
+            if (UsesEnhancedChameleonPaint(color))
             {
                 Function.Call(Hash.SET_VEHICLE_MOD_COLOR_1, target.Handle, 6, (int)color - 161, (int)pearl);
             }
@@ -107,7 +107,7 @@ namespace BennysMotorworksRevamped
         {
             if (target == null || !target.Exists()) return;
             target.Mods.ClearCustomSecondaryColor();
-            if (IsSupportedChameleonPaint(color))
+            if (UsesEnhancedChameleonPaint(color))
             {
                 Function.Call(Hash.SET_VEHICLE_MOD_COLOR_2, target.Handle, 6, (int)color - 161);
             }
@@ -162,8 +162,8 @@ namespace BennysMotorworksRevamped
                 return;
             }
 
-            bool primaryChameleon = !memory.IsPrimaryColorCustom && IsSupportedChameleonPaint(memory.PrimaryColor);
-            bool secondaryChameleon = !memory.IsSecondaryColorCustom && IsSupportedChameleonPaint(memory.SecondaryColor);
+            bool primaryChameleon = !memory.IsPrimaryColorCustom && UsesEnhancedChameleonPaint(memory.PrimaryColor);
+            bool secondaryChameleon = !memory.IsSecondaryColorCustom && UsesEnhancedChameleonPaint(memory.SecondaryColor);
             if (!memory.IsPrimaryColorCustom && !primaryChameleon)
             {
                 ApplyPrimaryPaint(target, memory.PrimaryColor, memory.PearlescentColor);
@@ -2041,7 +2041,7 @@ namespace BennysMotorworksRevamped
         public static void RefreshMenus()
         {
             ClearPerformanceStatsPreview();
-            bool chameleonColorsAvailable = AreChameleonColorsAvailable();
+            List<VehicleColor> chameleonColors = GetAvailableChameleonColors();
             ResolveMotorcycleSpecialCategories();
             _roofSlotIsFrontPlate = IsFrontPlateRoofSlot();
 
@@ -2154,9 +2154,9 @@ namespace BennysMotorworksRevamped
             RefreshColorMenuFor(ref mPrimaryMetalsColor, ref iPrimaryMetalsColor, MetalColor, "Primary");
             RefreshColorMenuFor(ref mPrimaryMatteColor, ref iPrimaryMatteColor, MatteColor, "Primary");
             RefreshColorMenuFor(ref mPrimaryPearlescentColor, ref iPrimaryPearlescentColor, PearlescentColor, "Pearlescent");
-            if (chameleonColorsAvailable)
+            if (chameleonColors != null)
             {
-                RefreshColorMenuFor(ref mPrimaryChameleonColor, ref iPrimaryChameleonColor, ChameleonColor, "Primary");
+                RefreshColorMenuFor(ref mPrimaryChameleonColor, ref iPrimaryChameleonColor, chameleonColors, "Primary");
             }
             else
             {
@@ -2171,9 +2171,9 @@ namespace BennysMotorworksRevamped
             RefreshColorMenuFor(ref mSecondaryMetallicColor, ref iSecondaryMetallicColor, MetallicColor, "Secondary");
             RefreshColorMenuFor(ref mSecondaryMetalsColor, ref iSecondaryMetalsColor, MetalColor, "Secondary");
             RefreshColorMenuFor(ref mSecondaryMatteColor, ref iSecondaryMatteColor, MatteColor, "Secondary");
-            if (chameleonColorsAvailable)
+            if (chameleonColors != null)
             {
-                RefreshColorMenuFor(ref mSecondaryChameleonColor, ref iSecondaryChameleonColor, ChameleonColor, "Secondary");
+                RefreshColorMenuFor(ref mSecondaryChameleonColor, ref iSecondaryChameleonColor, chameleonColors, "Secondary");
             }
             else
             {
@@ -4994,7 +4994,7 @@ namespace BennysMotorworksRevamped
         private static int GetResprayPrice(List<VehicleColor> palette, VehicleColor color)
         {
             if (palette == PearlescentColor) return 1100;
-            if (palette == ChameleonColor || (palette == null && (int)color >= 161 && (int)color <= 222)) return 45000;
+            if (IsChameleonResprayPalette(palette) || (palette == null && (int)color >= 161 && (int)color <= 222)) return 45000;
             if (palette == ChromeColor || (palette == null && ChromeColor.Contains(color))) return 1200;
             if (palette == MatteColor || (palette == null && MatteColor.Contains(color))) return 1000;
             if (palette == MetalColor || (palette == null && MetalColor.Contains(color))) return 900;
